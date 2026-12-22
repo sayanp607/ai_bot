@@ -4,7 +4,7 @@ import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
-import { buildSystemPrompt, streamLlmAnswer } from './providers.js';
+import { buildSystemPrompt, streamLlmAnswer, streamGeminiAudioAnswer } from './providers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -176,6 +176,129 @@ app.post('/api/transcribe', upload.single('audio'), async (req, res) => {
     res.json({ text: (data.text || '').trim() });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Transcription failed' });
+  }
+});
+
+app.post('/api/ask-audio', upload.single('audio'), async (req, res) => {
+  const {
+    provider = 'gemini',
+    apiKey = '',
+    model = '',
+    baseUrl = '',
+    mode = 'auto',
+    roleTitle = 'Full-Stack Developer',
+    candidateContext = '',
+    history: rawHistory = '[]',
+  } = req.body || {};
+
+  if (!req.file) {
+    return res.status(400).json({ error: 'No audio file uploaded.' });
+  }
+  if (provider !== 'custom' && !apiKey?.trim()) {
+    return res.status(400).json({ error: 'API key is required.' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const controller = new AbortController();
+  res.on('close', () => controller.abort());
+
+  let history = [];
+  try {
+    history = JSON.parse(rawHistory).slice(-4);
+  } catch {
+    history = [];
+  }
+
+  const systemPrompt = buildSystemPrompt({ mode, roleTitle, candidateContext });
+
+  try {
+    if (provider === 'gemini') {
+      await streamGeminiAudioAnswer({
+        apiKey,
+        model,
+        audioBuffer: req.file.buffer,
+        mimeType: req.file.mimetype || 'audio/webm',
+        systemPrompt,
+        history,
+        onToken: (token) => {
+          if (!res.writableEnded) res.write(`data: ${JSON.stringify({ token })}\n\n`);
+        },
+        signal: controller.signal,
+      });
+    } else if (provider === 'groq' || provider === 'openai') {
+      const isGroq = provider === 'groq';
+      const endpoint = isGroq
+        ? 'https://api.groq.com/openai/v1/audio/transcriptions'
+        : 'https://api.openai.com/v1/audio/transcriptions';
+      const sttModel = isGroq ? 'whisper-large-v3-turbo' : 'whisper-1';
+
+      const formData = new FormData();
+      const blob = new Blob([req.file.buffer], { type: req.file.mimetype || 'audio/webm' });
+      formData.append('file', blob, 'speech.webm');
+      formData.append('model', sttModel);
+      formData.append('language', 'en');
+      formData.append('response_format', 'json');
+
+      const sttRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey.trim()}` },
+        signal: controller.signal,
+        body: formData,
+      });
+      if (!sttRes.ok) {
+        const t = await sttRes.text();
+        throw new Error(`Audio transcription failed (${sttRes.status}): ${t.slice(0, 160)}`);
+      }
+      const sttData = await sttRes.json();
+      const transcript = (sttData.text || '').trim();
+      if (!transcript) {
+        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+        res.end();
+        return;
+      }
+
+      const messages = [];
+      for (const turn of history) {
+        if (turn.question && turn.answer) {
+          messages.push({ role: 'user', content: `Interviewer asked: ${turn.question}` });
+          messages.push({ role: 'assistant', content: turn.answer });
+        }
+      }
+      messages.push({ role: 'user', content: `Interviewer just asked: "${transcript}"` });
+
+      await streamLlmAnswer({
+        provider,
+        apiKey,
+        model,
+        baseUrl,
+        systemPrompt,
+        messages,
+        onToken: (token) => {
+          if (!res.writableEnded) res.write(`data: ${JSON.stringify({ token })}\n\n`);
+        },
+        signal: controller.signal,
+      });
+    } else {
+      throw new Error('Direct Audio mode supports Google Gemini, Groq, or OpenAI.');
+    }
+
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      res.end();
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ error: err.message || 'Audio answer failed' })}\n\n`);
+      res.end();
+    }
   }
 });
 

@@ -273,6 +273,79 @@ export async function streamLlmAnswer({
   throw new Error(`Unsupported provider: ${provider}`);
 }
 
+/**
+ * Streams a direct answer from Gemini using raw recorded audio (bypasses browser SpeechRecognition).
+ */
+export async function streamGeminiAudioAnswer({
+  apiKey,
+  model,
+  audioBuffer,
+  mimeType = 'audio/webm',
+  systemPrompt,
+  history = [],
+  onToken,
+  signal,
+}) {
+  const selectedModel = model?.trim() || PROVIDERS.gemini.defaultModel;
+  const url = `${PROVIDERS.gemini.endpoint}/${encodeURIComponent(selectedModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey.trim())}`;
+
+  const contents = [];
+  for (const turn of history) {
+    if (turn.question && turn.answer) {
+      contents.push({ role: 'user', parts: [{ text: `Interviewer asked: ${turn.question}` }] });
+      contents.push({ role: 'model', parts: [{ text: turn.answer }] });
+    }
+  }
+
+  contents.push({
+    role: 'user',
+    parts: [
+      {
+        inlineData: {
+          mimeType: mimeType.split(';')[0] || 'audio/webm',
+          data: audioBuffer.toString('base64'),
+        },
+      },
+      {
+        text: 'Listen to the interviewer question in this audio and immediately provide the structured interview answer.',
+      },
+    ],
+  });
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents,
+      generationConfig: {
+        temperature: 0.4,
+        maxOutputTokens: 800,
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Gemini audio error (${response.status}): ${extractErrorMessage(errText)}`);
+  }
+
+  await readSseStream(response, (payload) => {
+    try {
+      const json = JSON.parse(payload);
+      const parts = json.candidates?.[0]?.content?.parts;
+      if (Array.isArray(parts)) {
+        for (const part of parts) {
+          if (part.text) onToken(part.text);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  });
+}
+
 function normalizeOpenAiUrl(baseUrl) {
   const cleaned = (baseUrl || '').trim().replace(/\/+$/, '');
   if (!cleaned) return '';

@@ -222,22 +222,31 @@ export default function SessionSetup({ config, onChange, onStartSession }) {
 
           <div className="form-field">
             <label>Audio Capture Source</label>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className={`btn btn-sm ${config.audioSource === 'mic' ? 'mode-card active' : ''}`}
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 110 }}
                 onClick={() => onChange({ ...config, audioSource: 'mic' })}
               >
-                <Mic size={14} /> Mic (Continuous)
+                <Mic size={14} /> Mic (Live Speech)
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${config.audioSource === 'mic-audio' ? 'mode-card active' : ''}`}
+                style={{ flex: 1, minWidth: 120 }}
+                onClick={() => onChange({ ...config, audioSource: 'mic-audio' })}
+                title="Uses standard mic recording + Gemini/Whisper (works even if Chrome SpeechRecognition is blocked on phone)"
+              >
+                <Mic size={14} /> Mic (Direct Audio)
               </button>
               <button
                 type="button"
                 className={`btn btn-sm ${config.audioSource === 'tab' ? 'mode-card active' : ''}`}
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 110 }}
                 onClick={() => onChange({ ...config, audioSource: 'tab' })}
               >
-                <MonitorSpeaker size={14} /> Tab Audio (Headphones)
+                <MonitorSpeaker size={14} /> Tab Audio
               </button>
             </div>
           </div>

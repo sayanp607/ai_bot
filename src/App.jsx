@@ -2,6 +2,7 @@ import React, { useState, useRef, useCallback, useEffect } from 'react';
 import SessionSetup from './components/SessionSetup.jsx';
 import InterviewCockpit from './components/InterviewCockpit.jsx';
 import { useContinuousListener } from './hooks/useContinuousListener.js';
+import { useMicAudioVadListener } from './hooks/useMicAudioVadListener.js';
 import { useTabAudioListener } from './hooks/useTabAudioListener.js';
 
 const STORAGE_KEY = 'pulse_interview_config_v1';
@@ -175,12 +176,131 @@ export default function App() {
     [config]
   );
 
+  const askLlmAudio = useCallback(
+    async (audioBlob, mimeType) => {
+      if (!audioBlob || audioBlob.size < 2000) return;
+
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const timeLabel = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+
+      setQaItems((prev) => [
+        { id, question: 'Voice Question (Direct Audio)', answer: '', error: '', streaming: true, timeLabel },
+        ...prev,
+      ]);
+      setSelectedId(id);
+
+      const history = [...qaItemsRef.current]
+        .filter((item) => item.id !== id && item.answer && !item.error)
+        .slice(0, 4)
+        .reverse()
+        .map((item) => ({ question: item.question, answer: item.answer }));
+
+      try {
+        const form = new FormData();
+        form.append('audio', audioBlob, 'question.webm');
+        form.append('provider', config.provider);
+        form.append('apiKey', config.apiKey);
+        form.append('model', config.model);
+        form.append('baseUrl', config.baseUrl || '');
+        form.append('mode', config.mode);
+        form.append('roleTitle', config.roleTitle);
+        form.append('candidateContext', config.candidateContext || '');
+        form.append('history', JSON.stringify(history));
+
+        const res = await fetch('/api/ask-audio', {
+          method: 'POST',
+          signal: controller.signal,
+          body: form,
+        });
+
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `Server error (${res.status})`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const payload = trimmed.slice(5).trim();
+            if (!payload) continue;
+
+            try {
+              const event = JSON.parse(payload);
+              if (event.token) {
+                setQaItems((prev) =>
+                  prev.map((item) =>
+                    item.id === id ? { ...item, answer: item.answer + event.token } : item
+                  )
+                );
+              } else if (event.error) {
+                setQaItems((prev) =>
+                  prev.map((item) =>
+                    item.id === id ? { ...item, error: event.error, streaming: false } : item
+                  )
+                );
+              } else if (event.done) {
+                setQaItems((prev) =>
+                  prev.map((item) => (item.id === id ? { ...item, streaming: false } : item))
+                );
+              }
+            } catch {
+              // Ignore
+            }
+          }
+        }
+
+        setQaItems((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, streaming: false } : item))
+        );
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        setQaItems((prev) =>
+          prev.map((item) =>
+            item.id === id
+              ? { ...item, error: err.message || 'Failed to stream audio answer', streaming: false }
+              : item
+          )
+        );
+      }
+    },
+    [config]
+  );
+
   const micListener = useContinuousListener({
     active: sessionActive && config.audioSource === 'mic',
     paused,
     silenceMs: config.silenceMs,
     lang: config.lang,
     onQuestionDetected: (q) => askLlm(q),
+  });
+
+  const micAudioListener = useMicAudioVadListener({
+    active: sessionActive && config.audioSource === 'mic-audio',
+    paused,
+    silenceMs: config.silenceMs,
+    onAudioSegment: (blob, mimeType) => askLlmAudio(blob, mimeType),
   });
 
   const resolvedSttProvider = config.provider === 'openai' ? 'openai' : 'groq';
@@ -196,7 +316,12 @@ export default function App() {
     onQuestionDetected: (q) => askLlm(q),
   });
 
-  const activeListener = config.audioSource === 'tab' ? tabListener : micListener;
+  const activeListener =
+    config.audioSource === 'tab'
+      ? tabListener
+      : config.audioSource === 'mic-audio'
+      ? micAudioListener
+      : micListener;
 
   const handleStartSession = () => {
     setQaItems([]);

@@ -222,21 +222,21 @@ export function useContinuousListener({
         if (disposed) return;
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           setError(
-            'Microphone blocked. Allow mic permission in browser site settings and ensure you opened the https:// URL.'
+            `Speech engine error [${event.error}]. Try switching Audio Source to "Mic (Direct Audio)" in Setup, or allow mic in Chrome & Google App settings.`
           );
           setStatus('error');
           setAudioLevel(0);
           disposed = true;
         } else if (event.error === 'audio-capture') {
-          setError('No microphone detected or mic is in use by another app.');
+          setError('Error [audio-capture]: No microphone detected or mic is in use by another app.');
           setStatus('error');
           setAudioLevel(0);
         } else if (event.error === 'network') {
-          setError('Speech service network error. Retrying...');
+          setError('Speech service network error [network]. Retrying...');
         } else if (event.error === 'no-speech' || event.error === 'aborted') {
           // Normal in continuous mode; onend will restart
         } else {
-          setError(`Speech notice: ${event.error}`);
+          setError(`Speech notice [${event.error}]`);
         }
       };
 
